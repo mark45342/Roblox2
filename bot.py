@@ -12,7 +12,7 @@ import discord
 from discord import app_commands
 
 # ---------------------------------------------------------------- config
-TOKEN = os.getenv("MTM4MDkxMjM3NjMwMzMyMTIyOA.Gl_LCv.Emn6Aewhi6lhCoQxZp0eK-gjNeT7vA6mtIu4X4", "").strip()
+TOKEN = os.getenv("DISCORD_BOT_TOKEN", "").strip()
 DATA_DIR = Path(os.getenv("DATA_DIR", "./data"))
 DB_PATH = DATA_DIR / "monitor.db"
 CHECK_INTERVAL = max(30, int(os.getenv("CHECK_INTERVAL", "60")))
