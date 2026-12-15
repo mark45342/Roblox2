@@ -183,23 +183,35 @@ class Roblox:
     def __init__(self, session):
         self.session = session
         self.fallback_until = 0.0
+        self.csrf = None
 
     @property
     def using_fallback(self):
         return time.time() < self.fallback_until
 
     async def _request(self, method, url, **kw):
-        for _ in range(4):
+        last = "ไม่ทราบสาเหตุ"
+        for _ in range(5):
             target = url
             if self.using_fallback:
                 target = _fallback_url(url) or url
+            headers = {}
+            if self.csrf and target == url:
+                headers["x-csrf-token"] = self.csrf
             async with self.session.request(
-                method, target, timeout=aiohttp.ClientTimeout(total=15), **kw
+                method, target, headers=headers,
+                timeout=aiohttp.ClientTimeout(total=15), **kw
             ) as r:
                 if r.status == 429:
                     wait = min(int(r.headers.get("Retry-After", "5") or 5), 60)
                     log.warning("Roblox rate limit, รอ %s วินาที", wait)
                     await asyncio.sleep(wait)
+                    last = "HTTP 429 (โดน rate limit)"
+                    continue
+                token = r.headers.get("x-csrf-token")
+                if r.status == 403 and token and target == url and token != self.csrf:
+                    # Roblox ขอ CSRF token สำหรับ POST -> ลองใหม่พร้อม token
+                    self.csrf = token
                     continue
                 if r.status in (401, 403) and target == url and _fallback_url(url):
                     if not self.using_fallback:
@@ -208,13 +220,15 @@ class Roblox:
                             r.status, FALLBACK_DOMAIN,
                         )
                     self.fallback_until = time.time() + 600
+                    last = f"HTTP {r.status}"
                     continue
                 if r.status == 404:
                     return None
                 if r.status >= 400:
-                    raise RobloxError(f"HTTP {r.status}")
+                    body = (await r.text())[:120].replace("\n", " ")
+                    raise RobloxError(f"HTTP {r.status} {body}".strip())
                 return await r.json()
-        raise RobloxError("HTTP 429 (โดน rate limit)")
+        raise RobloxError(last)
 
     async def presences(self, ids):
         result = {}
@@ -262,6 +276,8 @@ class MonitorBot(discord.Client):
         self.panel_sig = None
         self.panel_lock = asyncio.Lock()
         self.display_sigs = {}
+        self.health_ok = None
+        self.health_err = ""
         self.session = None
         self.roblox = None
         self.loop_task = None
@@ -345,6 +361,13 @@ class MonitorBot(discord.Client):
             inline=True,
         )
         e.add_field(name="ตรวจทุก", value=f"{CHECK_INTERVAL} วินาที", inline=True)
+        if self.health_ok is None:
+            health = "⏳ รอรอบตรวจแรก"
+        elif self.health_ok:
+            health = "✅ ปกติ"
+        else:
+            health = f"❌ เช็คไม่ได้: {self.health_err}"
+        e.add_field(name="การเช็คสถานะ Roblox", value=health[:1000], inline=False)
         via = ""
         if self.roblox is not None and self.roblox.using_fallback:
             via = " · ใช้ตัวกลางสำรอง"
@@ -420,6 +443,13 @@ class MonitorBot(discord.Client):
             except discord.HTTPException as e:
                 log.warning("อัปเดตหน้าแสดงสถานะไม่สำเร็จ: %s", e)
 
+    async def set_health(self, ok, err=""):
+        err = err[:150]
+        if (ok, err) == (self.health_ok, self.health_err):
+            return
+        self.health_ok, self.health_err = ok, err
+        await self.refresh_panel()
+
     async def refresh_all(self):
         await self.refresh_panel()
         await self.refresh_displays()
@@ -432,12 +462,14 @@ class MonitorBot(discord.Client):
             try:
                 await self.check_once()
                 await self.on_check_ok()
+                await self.set_health(True)
                 backoff = 0
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001
                 log.warning("เช็คสถานะล้มเหลว: %s: %s", type(e).__name__, e)
                 await self.on_check_fail(e)
+                await self.set_health(False, f"{type(e).__name__}: {e}")
                 backoff = min(max(backoff * 2, 15), 240)
             await asyncio.sleep(CHECK_INTERVAL + backoff)
 
@@ -621,8 +653,8 @@ class RenameModal(discord.ui.Modal, title="แก้ไขชื่อเล่�
 
     async def on_submit(self, i: discord.Interaction):
         bot.db.update(self.rid, nickname=str(self.nickname).strip())
-        await bot.refresh_all()
         await i.response.send_message("✅ เปลี่ยนชื่อเล่นแล้ว", ephemeral=True)
+        await bot.refresh_all()
 
 
 class ManageView(discord.ui.View):
@@ -654,11 +686,11 @@ class ManageView(discord.ui.View):
             return await i.response.send_message("ไม่พบบัญชีนี้แล้ว", ephemeral=True)
         new = 0 if acc["notify"] else 1
         bot.db.update(self.rid, notify=new)
-        await bot.refresh_all()
         await i.response.send_message(
             f"{'🔔 เปิด' if new else '🔕 ปิด'}แจ้งเตือนของ **{acc['nickname']}** แล้ว",
             ephemeral=True,
         )
+        await bot.refresh_all()
 
 
 class ConfirmDeleteView(discord.ui.View):
@@ -669,8 +701,8 @@ class ConfirmDeleteView(discord.ui.View):
     @discord.ui.button(label="ยืนยันลบ", style=discord.ButtonStyle.danger, emoji="🗑️")
     async def yes(self, i: discord.Interaction, _):
         bot.db.delete(self.rid)
-        await bot.refresh_all()
         await i.response.edit_message(content="🗑️ ลบบัญชีแล้ว", view=None)
+        await bot.refresh_all()
 
     @discord.ui.button(label="ยกเลิก", style=discord.ButtonStyle.secondary)
     async def no(self, i: discord.Interaction, _):
@@ -713,11 +745,11 @@ class AccountPicker(discord.ui.View):
         else:  # toggle
             new = 0 if acc["notify"] else 1
             bot.db.update(rid, notify=new)
-            await bot.refresh_all()
             await i.response.edit_message(
                 content=f"{'🔔 เปิด' if new else '🔕 ปิด'}แจ้งเตือนของ **{acc['nickname']}** แล้ว",
                 view=None,
             )
+            await bot.refresh_all()
 
 
 class ChannelPickView(discord.ui.View):
@@ -747,10 +779,10 @@ class ChannelPickView(discord.ui.View):
                 view=None,
             )
         bot.db.set_setting("alert_channel", ch.id)
-        await bot.refresh_all()
         await i.response.edit_message(
             content=f"✅ ตั้งห้องแจ้งเตือนเป็น {ch.mention} แล้ว", view=None
         )
+        await bot.refresh_all()
 
 
 class DisplayChannelPickView(discord.ui.View):
