@@ -419,7 +419,7 @@ class MonitorBot(discord.Client):
     # ------------------------------------------------- live status display
     def display_embed(self):
         rows = self.db.accounts()
-        e = discord.Embed(title="📺 สถานะบัญชี Roblox", color=0x5865F2)
+        e = discord.Embed(title="สถานะบัญชี Roblox", color=0x5865F2)
         if not rows:
             e.description = "ยังไม่มีบัญชีให้แสดง"
         else:
