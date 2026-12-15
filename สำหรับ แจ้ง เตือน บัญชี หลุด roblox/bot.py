@@ -221,8 +221,14 @@ class MonitorBot(discord.Client):
         self.loop_task = None
 
     async def setup_hook(self):
+        cookies = {}
+        sec = os.getenv("ROBLOSECURITY", "").strip()
+        if sec:
+            cookies[".ROBLOSECURITY"] = sec
+        else:
+            log.warning("ไม่ได้ตั้ง ROBLOSECURITY - Roblox อาจตอบ HTTP 403")
         self.session = aiohttp.ClientSession(
-            headers={"User-Agent": "RobloxPresenceBot/3.0"}
+            headers={"User-Agent": "RobloxPresenceBot/3.0"}, cookies=cookies
         )
         self.roblox = Roblox(self.session)
         self.add_view(PanelView())   # ให้ปุ่มทำงานต่อหลังบอทรีสตาร์ท
